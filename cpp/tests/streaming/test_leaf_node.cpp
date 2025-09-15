@@ -71,3 +71,34 @@ TEST_F(StreamingLeafTasks, PushAndPullChunks) {
         );
     }
 }
+
+TEST_F(StreamingLeafTasks, ThrottledChannel) {
+    auto ch = std::make_shared<ThrottledChannel>(4);
+    std::vector<Node> nodes;
+    auto make_producer = [](std::shared_ptr<ThrottledChannel> ch) -> Node {
+        auto ticket = co_await ch->acquire();
+        auto [_, receipt] =
+            co_await ch->send(Message(std::make_unique<int>(1)), std::move(ticket));
+        co_await ch->release(std::move(receipt));
+    };
+    auto shutdown = [](std::shared_ptr<Context> ctx,
+                       std::shared_ptr<ThrottledChannel> ch,
+                       std::vector<Node>&& tasks) -> Node {
+        co_await coro::when_all(std::move(tasks));
+        co_await ch->drain(ctx->executor());
+    };
+    for (int i = 0; i < 1000; i++) {
+        nodes.push_back(make_producer(ch));
+    }
+    nodes.push_back(shutdown(ctx, ch, std::move(nodes)));
+    auto make_consumer = [](std::shared_ptr<ThrottledChannel> ch) -> Node {
+        while (true) {
+            auto msg = co_await ch->receive();
+            if (msg.empty()) {
+                break;
+            }
+        }
+    };
+    nodes.push_back(make_consumer(ch));
+    run_streaming_pipeline(std::move(nodes));
+}
